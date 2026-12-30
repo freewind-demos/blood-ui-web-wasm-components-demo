@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Blood UI Web · WASM 常用组件</title>
+<style>
+  /* 基础盒模型与深色配色变量 */
+  * { box-sizing: border-box }
+  :root { color-scheme: dark; font: 15px/1.5 system-ui, sans-serif; color: #edeef0; background: #101012 }
+  body { min-height: 100svh; display: grid; align-content: center; margin: 0; padding: 32px 20px }
+  main { width: min(100%, 500px); min-width: 0; justify-self: center }
+  /* 顶栏与页脚状态样式 */
+  header, footer { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; color: #a2a2aa; font-size: 12px; font-variant-numeric: tabular-nums }
+  #status { color: #e8e8ec; font-weight: 550 }
+  /* Wasm 渲染画布容器，内部叠加图形层、文字层与透明 HTML 无障碍交互层 */
+  #surface { position: relative; margin: 16px 0 12px; overflow: hidden; border-radius: 13px; outline: 1px solid #ffffff14; background: #1b1b1d; box-shadow: 0 8px 28px #0004; user-select: none; touch-action: pan-y; cursor: pointer }
+  canvas, #access, #access-overlay, :is(#access, #access-overlay) button { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none }
+  /* 单行文本框由真实 HTML input 承担选区、复制与中文输入法 */
+  :is(#access, #access-overlay) input { position: absolute; top: 0; left: 0; pointer-events: auto; user-select: text; touch-action: auto; background: transparent; border: 0; padding: 0 10px; font: 13px system-ui; color: #efeff1; caret-color: #b9d5ff; border-radius: 6px; min-width: 0; box-sizing: border-box; outline: none }
+  :is(#access, #access-overlay).inspect input { box-shadow: inset 0 0 0 1px #8fc4ff }
+  :is(#access, #access-overlay) button { background: none; padding: 0; border: none; border-radius: 6px; color: transparent }
+  :is(#access, #access-overlay).inspect button { background: #8fc4ff14; box-shadow: inset 0 0 0 1px #8fc4ff }
+  :is(#access, #access-overlay).inspect button:after { content: attr(data-id); position: absolute; right: 8px; top: 4px; font: 10px ui-monospace, monospace; background: #111b29; color: #b9daff; padding: 2px 4px; border-radius: 4px }
+  /* 图层检查开关栏 */
+  section { margin-top: 18px; border-top: 1px solid #2f2f34; padding-top: 14px }
+  fieldset { display: flex; gap: 18px; flex-wrap: wrap; padding: 0; margin: 0; border: none }
+  label { display: flex; align-items: center; gap: 6px; font-size: 13px; color: #c7c7cf; cursor: pointer }
+  input[type="checkbox"] { margin: 0; accent-color: #abc8f6 }
+  #error { margin: 0 0 10px; color: #ffb6b5; font-size: 13px; overflow-wrap: anywhere }
+</style>
+<main>
+  <!-- 顶部状态与帧计数 -->
+  <header><strong id="status" role="status">正在加载 Blood Wasm…</strong><span id="counter"></span></header>
+  <!-- Wasm UI 宿主容器（data-height 指定初始逻辑高度，完整容纳全部三张卡片及底边距） -->
+  <div id="surface" data-height="545" role="group" aria-label="Blood UI Web 演示">
+    <!-- WebGPU / Canvas2D 图形层 -->
+    <canvas id="back" aria-hidden="true"></canvas>
+    <!-- 文字渲染层 -->
+    <canvas id="labels" aria-hidden="true"></canvas>
+    <!-- 无障碍按钮与输入框镜像层 -->
+    <div id="access"></div>
+  </div>
+  <!-- Wasm 异常输出区 -->
+  <p id="error" role="alert" hidden></p>
+  <!-- 底部渲染统计与后端名称 -->
+  <footer><span id="stats"></span><span id="renderer"></span></footer>
+  <!-- 可视化图层拆解开关 -->
+  <section>
+    <fieldset aria-label="图层检查">
+      <label><input type="checkbox" id="back-toggle" checked> 图形层</label>
+      <label><input type="checkbox" id="labels-toggle" checked> 文字层</label>
+      <label><input type="checkbox" id="inspect"> HTML 无障碍层 + ID</label>
+    </fieldset>
+  </section>
+</main>
+<!-- 直接加载 Blood 官方零打包 JS 宿主 -->
+<script type="module" src="host.js"></script>
+</html>

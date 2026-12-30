@@ -1,0 +1,40 @@
+// 应用包清单：依赖 freewind/blood fork 的 ui 与 ui.web，导出 Wasm 宿主机所需的 C ABI 符号
+Package {
+    // 包名称
+    name: "blood_ui_web_wasm_components_demo"
+    // 声明纯计算能力集合（浏览器 Wasm 零导入沙箱）
+    caps: []
+    // 依赖清单（固定到 freewind/blood dev 分支提交）
+    deps: [
+        Dep {
+            // 核心保留式 UI 库（Wasm 目标不链接桌面端 C 源码）
+            name: "ui"
+            source: .Git {
+                url: "https://github.com/freewind/blood.git"
+                rev: "df113aa1d21d721eb4f8fba3fe18971f82fecf65"
+                path: "pkg/ui"
+            }
+            allow_ffi: true
+            allow_callbacks: ["blood_ui_live_relayout_cb"]
+        }
+        Dep {
+            // 浏览器宿主适配器（12 平面帧快照、无障碍投影与编辑桥接）
+            name: "ui.web"
+            source: .Git {
+                url: "https://github.com/freewind/blood.git"
+                rev: "df113aa1d21d721eb4f8fba3fe18971f82fecf65"
+                path: "pkg/ui/web"
+            }
+        }
+        // UI 设计令牌子包
+        Dep { name: "ui.tokens", source: .Git { url: "https://github.com/freewind/blood.git", rev: "df113aa1d21d721eb4f8fba3fe18971f82fecf65", path: "pkg/ui/tokens" } }
+        // 文档与选区子包
+        Dep { name: "ui.doc", source: .Git { url: "https://github.com/freewind/blood.git", rev: "df113aa1d21d721eb4f8fba3fe18971f82fecf65", path: "pkg/ui/doc" } }
+        // 权限与身份子包
+        Dep { name: "ui.authority", source: .Git { url: "https://github.com/freewind/blood.git", rev: "df113aa1d21d721eb4f8fba3fe18971f82fecf65", path: "pkg/ui/authority" } }
+        // 弹簧与滚动数字动画子包
+        Dep { name: "motion", source: .Git { url: "https://github.com/freewind/blood.git", rev: "df113aa1d21d721eb4f8fba3fe18971f82fecf65", path: "pkg/motion" } }
+    ]
+    // 允许导出给浏览器 JS 宿主的 Wasm 函数符号
+    ffi: Ffi { symbols: ["open_surface", "close_surface", "step_surface", "edit_surface", "read_surface_*"] }
+}

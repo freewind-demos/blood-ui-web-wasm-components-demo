@@ -1,0 +1,5 @@
+# 忽略本地构建产物与缓存目录
+dist/
+.blood/
+target/
+*.wasm

@@ -1,0 +1,203 @@
+// Wasm 导出薄层：将业务 Model / Msg 绑定到 ui.web.Surface 并暴露给浏览器 JS 宿主
+namespace app
+
+// 持有业务状态与无头 UI 表面实例的根结构体
+struct HostState {
+    // 业务模型数据
+    model: Model
+    // 保留式浏览器渲染表面（包含 Scene、Window 与 12 个帧平面缓冲）
+    surface: ui.web.Surface<Msg>
+}
+
+// 创建并返回 Wasm 表面句柄（width/height 为逻辑点尺寸，reduced 为减弱动态效果偏好）
+@export("open_surface")
+pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
+    // 在堆上托管 HostState，返回 64 位句柄给 JS 宿主
+    std.hot.box_new<HostState>(HostState {
+        // 初始化默认组件演示模型
+        model: Model.init()
+        // 创建浏览器渲染表面
+        surface: ui.web.Surface.open<Msg>(width, height, reduced)
+    })
+}
+
+// 释放指定句柄对应的表面资源
+@export("close_surface")
+pub fn close_surface(handle: u64) -> bool {
+    // 尝试销毁句柄托管对象
+    std.hot.try_box_drop<HostState>(handle)
+}
+
+// 驱动一帧：输入时间与宿主事件，执行 draw/on 并写入 128 字节 FrameHeader
+@export("step_surface")
+pub fn step_surface(
+    // 表面句柄
+    handle: u64,
+    // 当前纳秒时间戳
+    now_ns: u64,
+    // 事件类型编码（见 abi.js EV）
+    kind: u32,
+    // 修饰键位掩码
+    mods: u32,
+    // 事件参数 a
+    a: i32,
+    // 事件参数 b
+    b: i32,
+    // 输出的 32-word FrameHeader 缓冲区
+    mut header: [u32],
+) -> u32 {
+    // 取出可写状态引用，作用域结束时自动放回
+    let .Some(s) = std.hot.try_box_take<HostState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<HostState>(handle, move s) }
+    // 执行一次布局/渲染/消息分发循环
+    let h = s.surface.step_with(mut s.model, now_ns, kind, mods, a, b, draw, on)
+    // 序列化帧头并返回写入字数
+    ui.web.write_header(h, mut header)
+}
+
+// 处理来自 HTML <input> 的 UTF-8 编辑命令（选区、输入、IME 提交、粘贴、撤销重做）
+@export("edit_surface")
+pub fn edit_surface(
+    // 表面句柄
+    handle: u64,
+    // 目标控件 64 位 ID
+    id: u64,
+    // 当前纳秒时间戳
+    time_ns: u64,
+    // 文本版本号（防止并发编辑冲突）
+    basis: u64,
+    // 编辑命令编码（见 abi.js EDIT_OP）
+    command: u32,
+    // UTF-8 锚点字节偏移
+    anchor: u32,
+    // UTF-8 光标字节偏移
+    caret: u32,
+    // 附加文本字节切片
+    data: [u8],
+) -> bool {
+    // 取出可写状态引用，作用域结束时自动放回
+    let .Some(s) = std.hot.try_box_take<HostState>(handle) else { return false }
+    defer { std.hot.box_put<HostState>(handle, move s) }
+    // 分发编辑操作到对应文本框
+    s.surface.edit_with(mut s.model, id, time_ns, basis, command, anchor, caret, data, draw, on)
+}
+
+// 读取 UTF-8 文本平面
+@export("read_surface_text")
+pub fn read_surface_text(handle: u64, mut out: [u8]) -> u32 {
+    // 取出表面并拷出文本字节
+    let .Some(s) = std.hot.try_box_take<HostState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<HostState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_text(mut out[0u64..len])
+}
+
+// 读取矩形/阴影/圆角图元平面
+@export("read_surface_quads")
+pub fn read_surface_quads(handle: u64, mut out: [ui.engine.QuadInst]) -> u32 {
+    // 取出表面并拷出矩形图元
+    let .Some(s) = std.hot.try_box_take<HostState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<HostState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_quads(mut out[0u64..len])
+}
+
+// 读取三角形平面（用于矢量填充）
+@export("read_surface_tris")
+pub fn read_surface_tris(handle: u64, mut out: [ui.engine.TriInst]) -> u32 {
+    // 取出表面并拷出三角形图元
+    let .Some(s) = std.hot.try_box_take<HostState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<HostState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_tris(mut out[0u64..len])
+}
+
+// 读取图标平面
+@export("read_surface_icons")
+pub fn read_surface_icons(handle: u64, mut out: [ui.engine.IconRun]) -> u32 {
+    // 取出表面并拷出图标图元
+    let .Some(s) = std.hot.try_box_take<HostState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<HostState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_icons(mut out[0u64..len])
+}
+
+// 读取文字段平面
+@export("read_surface_runs")
+pub fn read_surface_runs(handle: u64, mut out: [ui.engine.TextRun]) -> u32 {
+    // 取出表面并拷出文字运行段
+    let .Some(s) = std.hot.try_box_take<HostState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<HostState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_runs(mut out[0u64..len])
+}
+
+// 读取字形平面
+@export("read_surface_glyphs")
+pub fn read_surface_glyphs(handle: u64, mut out: [ui.engine.GlyphInst]) -> u32 {
+    // 取出表面并拷出字形实例
+    let .Some(s) = std.hot.try_box_take<HostState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<HostState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_glyphs(mut out[0u64..len])
+}
+
+// 读取矢量描边平面（canvas 线条、曲线、圆弧与旋转指示器）
+@export("read_surface_strokes")
+pub fn read_surface_strokes(handle: u64, mut out: [ui.engine.StrokeInst]) -> u32 {
+    // 取出表面并拷出描边实例
+    let .Some(s) = std.hot.try_box_take<HostState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<HostState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_strokes(mut out[0u64..len])
+}
+
+// 读取图片平面
+@export("read_surface_images")
+pub fn read_surface_images(handle: u64, mut out: [ui.engine.ImageInst]) -> u32 {
+    // 取出表面并拷出图片实例
+    let .Some(s) = std.hot.try_box_take<HostState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<HostState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_images(mut out[0u64..len])
+}
+
+// 读取圆角裁剪框平面
+@export("read_surface_clips")
+pub fn read_surface_clips(handle: u64, mut out: [ui.engine.ClipRect]) -> u32 {
+    // 取出表面并拷出裁剪矩形
+    let .Some(s) = std.hot.try_box_take<HostState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<HostState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_clips(mut out[0u64..len])
+}
+
+// 读取无障碍控件投影平面（供 JS 同步透明 HTML 按钮与输入框）
+@export("read_surface_controls")
+pub fn read_surface_controls(handle: u64, mut out: [ui.engine.A11yNode]) -> u32 {
+    // 取出表面并拷出无障碍节点
+    let .Some(s) = std.hot.try_box_take<HostState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<HostState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_controls(mut out[0u64..len])
+}
+
+// 读取无障碍名称 UTF-8 字节平面
+@export("read_surface_names")
+pub fn read_surface_names(handle: u64, mut out: [u8]) -> u32 {
+    // 取出表面并拷出名称文本
+    let .Some(s) = std.hot.try_box_take<HostState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<HostState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_names(mut out[0u64..len])
+}
+
+// 读取内嵌原生表面/Portal 定位平面
+@export("read_surface_surfaces")
+pub fn read_surface_surfaces(handle: u64, mut out: [ui.web.SurfaceWire]) -> u32 {
+    // 取出表面并拷出 Portal 几何
+    let .Some(s) = std.hot.try_box_take<HostState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<HostState>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_surfaces(mut out[0u64..len])
+}

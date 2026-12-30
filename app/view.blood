@@ -1,0 +1,402 @@
+// Blood UI Web (Wasm) 常用组件演示视图
+// 纯 Elm/MVU 状态机：draw 只声明布局与消息，on 只更新状态并派发定时器
+namespace app
+
+// 顶部标签页标题集合
+const TAB_LABELS: [str; 3] = ["Controls", "Inputs", "Visual"]
+// 分段选择器选项集合
+const RANGE_LABELS: [str; 3] = ["Day", "Week", "Month"]
+// 进度条与滑块默认宽度（匹配 460px 容器内卡片的 388px 内容宽）
+const BAR_WIDTH: f32 = 388.0
+// 滚动数字动画帧间隔（毫秒）
+const ODO_TICK_MS: i64 = 16
+
+// 所有用户交互与定时消息
+enum Msg {
+    // 切换顶部 Tab
+    SetTab(u64)
+    // 主/次/危险按钮点击计数
+    BumpClicks
+    // 重置演示计数与状态
+    ResetAll
+    // 切换通知开关
+    ToggleAlerts
+    // 切换紧凑模式开关
+    ToggleCompact
+    // 循环切换复选框三态（未选/已选/半选）
+    CycleCheck
+    // 切换分段选择器选项
+    SetRange(u64)
+    // 单行文本框变更事件（由浏览器 HTML input 桥接回 Blood）
+    EditText(ui.FieldChange)
+    // 滑块值变更（0..100）
+    SetSlider(f32)
+    // 滚动数字增减
+    AddCount(i64)
+    // 驱动滚动数字弹簧动画的定时帧
+    TickOdo
+}
+
+// 应用唯一状态模型
+struct Model {
+    // 当前激活的 Tab 下标（0/1/2）
+    tab: u64 = 0
+    // 按钮累计点击次数
+    clicks: u64 = 0
+    // 开关 A：通知状态
+    alerts: bool = true
+    // 开关 B：自动保存状态
+    auto_save: bool = false
+    // 复选框三态
+    check: ui.kit.CheckState = .Indeterminate
+    // 分段选择器下标
+    range_idx: u64 = 1
+    // 单行文本输入状态（含选区、撤销栈与版本 rev）
+    text: ui.TextField = ui.TextField {}
+    // 滑块当前数值（0..100）
+    slider_val: f32 = 62.0
+    // 计数器目标值（0..9999）
+    count: u64 = 42
+    // 滚动数字动画器（可选容器避免无意义的 panic 分支）
+    odometer: Option<motion.Odometer> = .None
+}
+
+// 初始化默认模型
+pub fn Model.init() -> Model {
+    // 创建初始值为 42、4 位宽、时长 0.45s 的滚动数字器
+    let odo = motion.Odometer.new(42u64, 4u64, 0.45)
+    // 预填充单行输入框示例文本
+    let field = ui.TextField {}
+    field.set("Hello Blood Web")
+    // 返回初始状态
+    Model {
+        text: move field
+        odometer: move odo
+    }
+}
+
+// 把滑块百分比转为 0..1 归一化比例
+fn slider_frac(v: f32) -> f32 {
+    ui.clamp01(v / 100.0)
+}
+
+// 更新滚动数字目标值并放回 Option 容器
+fn odo_set(mut opt: Option<motion.Odometer>, target: u64) {
+    let taken = std.mem.replace(mut opt, .None)
+    if taken is .Some(odo) {
+        let _ = odo.set(target, false)
+        opt = .Some(move odo)
+    }
+}
+
+// 推进滚动数字器一帧动画并返回是否仍在运动
+fn odo_advance(mut opt: Option<motion.Odometer>, dt: f32) -> bool {
+    let taken = std.mem.replace(mut opt, .None)
+    if taken is .Some(odo) {
+        let moving = odo.advance(dt)
+        opt = .Some(move odo)
+        return moving
+    }
+    false
+}
+
+// 把整数计数格式化为展示字符串
+fn fmt_u64(n: u64) -> str {
+    let s = ""
+    s.push_u64(n)
+    s
+}
+
+// 按 UTF-8 字符边界安全截断长文本，避免状态提示行溢出卡片
+fn truncate_utf8(s: str, max_bytes: u64) -> str {
+    if s.len <= max_bytes { return s.clone() }
+    let cut = max_bytes
+    while cut > 0u64 && (s.byte(cut) & 0xc0u8) == 0x80u8 {
+        cut -= 1u64
+    }
+    let out = ""
+    for i in 0u64..cut {
+        out.push_byte(s.byte(i))
+    }
+    out.push("…")
+    out
+}
+
+// 自适应宽度的语义徽章：预留浏览器真实字体余量，避免 OutlineText 偏窄切字
+fn demo_badge(mut v: ui.View<Msg>, key: str, label: str, tone: ui.kit.BadgeTone, theme: ui.tokens.Theme) {
+    let t = ui.Theme.dark()
+    let (bg, fg): (ui.Color, ui.Color) = match tone {
+        .Neutral => (t.border, t.muted)
+        .Accent => (t.accent.with_alpha(0.14), ui.Color.from_rgb(0xf87171u32, 1.0))
+        .Ok => (ui.Color.from_rgb(0x7ccd8eu32, 0.14), ui.Color.from_rgb(0x7ccd8eu32, 1.0))
+        .Warn => (ui.Color.from_rgb(0xe0ae57u32, 0.14), ui.Color.from_rgb(0xe0ae57u32, 1.0))
+        .Danger => (ui.Color.from_rgb(0xfb9890u32, 0.14), ui.Color.from_rgb(0xfb9890u32, 1.0))
+        .Link => (ui.Color.from_rgb(0x93baedu32, 0.14), ui.Color.from_rgb(0x93baedu32, 1.0))
+    }
+    let _ = theme
+    let pill_w = label.len.to_f32() * 7.8 + 18.0
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        radius: 4.0
+        corners: .Rounded
+        pad: ui.Insets.xy(4.0, 2.0)
+    })
+    v.row(key, ui.Box { style: st, w: .Fixed { pt: pill_w }, h: .Hug, align: .Center }) { mut v =>
+        let text_st = v.style(ui.Style {
+            font: ui.Font.aligned(11.0, ui.FACE_MEDIUM, .Center)
+            color: .Some(fg)
+        })
+        v.text_box("label", label, .Fill, .Hug, text_st)
+    }
+}
+
+// 绘制 Tab 0：按钮、开关、复选框与分段选择器
+fn draw_controls_tab(s: Model, mut v: ui.View<Msg>) {
+    // 深色主题令牌
+    let theme = ui.tokens.Theme.Dark
+    // 按钮组卡片
+    ui.kit.card_titled(mut v, "btn-card", "Buttons", "Primary / Secondary / Ghost / Danger / Disabled", .Default, theme) { mut v =>
+        // 一行排列五种按钮强调级别
+        v.row("btn-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            ui.kit.button(mut v, "b-pri", "Primary", ui.kit.ButtonStyle { kind: .Primary }, theme, Msg.BumpClicks)
+            ui.kit.button(mut v, "b-sec", "Secondary", ui.kit.ButtonStyle { kind: .Secondary }, theme, Msg.BumpClicks)
+            ui.kit.button(mut v, "b-gho", "Ghost", ui.kit.ButtonStyle { kind: .Ghost }, theme, Msg.BumpClicks)
+            ui.kit.button(mut v, "b-dng", "Reset", ui.kit.ButtonStyle { kind: .Danger }, theme, Msg.ResetAll)
+            ui.kit.button(mut v, "b-dis", "Disabled", ui.kit.ButtonStyle { kind: .Secondary, disabled: true }, theme, Msg.BumpClicks)
+        }
+    }
+    // 开关与复选框卡片
+    ui.kit.card_titled(mut v, "tog-card", "Switch & Checkbox", "", .Default, theme) { mut v =>
+        // 两个平滑滑动开关
+        ui.kit.switch(mut v, "sw-alerts", "Enable alerts", s.alerts, Msg.ToggleAlerts, theme)
+        ui.kit.switch(mut v, "sw-save", "Auto save", s.auto_save, Msg.ToggleCompact, theme)
+        // 分隔线
+        ui.kit.divider_h(mut v, "div-sw", theme)
+        // 三态复选框（点击在未选/已选/半选间循环）
+        let check_label = match s.check {
+            .Unchecked => "Select all (unchecked)"
+            .Checked => "Select all (checked)"
+            .Indeterminate => "Select all (mixed)"
+        }
+        ui.kit.checkbox(mut v, "chk-all", check_label, s.check, Msg.CycleCheck, theme)
+    }
+    // 分段选择器卡片
+    ui.kit.card_titled(mut v, "seg-card", "Segments", "", .Subtle, theme) { mut v =>
+        v.row("seg-row", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            ui.kit.segments(mut v, "range", RANGE_LABELS[0..3], s.range_idx, 240.0, theme) { i => Msg.SetRange(i) }
+            demo_badge(mut v, "range-badge", RANGE_LABELS[s.range_idx], .Link, theme)
+        }
+    }
+}
+
+// 绘制 Tab 1：单行输入框、滑块、进度条与状态徽章
+fn draw_inputs_tab(s: Model, mut v: ui.View<Msg>) {
+    // 深色主题令牌
+    let theme = ui.tokens.Theme.Dark
+    // 单行文本框卡片（HTML input 负责中文 IME 与剪贴板）
+    ui.kit.card_titled(mut v, "fld-card", "TextField", "Native IME / selection / undo via HTML mirror", .Default, theme) { mut v =>
+        // 渲染单行输入控件
+        ui.kit.field(mut v, "name", "Demo text", s.text, theme) { move c => Msg.EditText(move c) }
+        // 实时显示已提交文本的 UTF-8 字节数与版本号（超长截断以防溢出卡片）
+        let shown = truncate_utf8(s.text.value, 24u64)
+        let meta = "rev ${fmt_u64(s.text.rev)} · ${fmt_u64(s.text.value.len)} bytes · \"${shown}\""
+        let meta_st = v.style(ui.Style {
+            font: ui.Font.sized(11.5, ui.FACE_MONO)
+            color: .Some(ui.Theme.dark().muted)
+        })
+        v.text("field-meta", meta, meta_st)
+    }
+    // 滑块与进度/仪表条卡片
+    let ratio = slider_frac(s.slider_val)
+    let pct_i = std.f32.round(s.slider_val).to_u64()
+    ui.kit.card_titled(mut v, "sld-card", "Slider & Progress", "", .Default, theme) { mut v =>
+        // 标题行展示当前百分比与动态语义徽章（固定百分比宽防止 % 被裁或贴近徽章）
+        v.row("sld-head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            let val_st = v.style(ui.Style {
+                font: ui.Font.sized(13.0, ui.FACE_TABULAR_MONO)
+                color: .Some(ui.Theme.dark().text)
+            })
+            v.row("pct-box", ui.Box { w: .Fixed { pt: 46.0 }, h: .Hug }) { mut v =>
+                v.text("pct", "${fmt_u64(pct_i)}%", val_st)
+            }
+            let (tone, tone_lbl): (ui.kit.BadgeTone, str) = if pct_i >= 85 {
+                (.Danger, "Danger")
+            } else if pct_i >= 60 {
+                (.Warn, "Warn")
+            } else {
+                (.Ok, "Ok")
+            }
+            demo_badge(mut v, "tone", tone_lbl, tone, theme)
+        }
+        // 可拖拽与键盘微调的滑块
+        let spec = ui.kit.SliderSpec { min: 0.0, max: 100.0, step: 1.0, width: BAR_WIDTH }
+        ui.kit.slider(mut v, "level", "Level", s.slider_val, spec, theme) { val => Msg.SetSlider(val) }
+        // 普通强调色进度条
+        ui.kit.section_heading(mut v, "lbl-prog", "progress_bar", theme)
+        ui.kit.progress_bar(mut v, "prog", ratio, BAR_WIDTH, theme)
+        // 随阈值变色的仪表条
+        ui.kit.section_heading(mut v, "lbl-meter", "meter (warn 60% / danger 85%)", theme)
+        ui.kit.meter(mut v, "meter", ratio, 0.60, 0.85, BAR_WIDTH, theme)
+    }
+    // 快捷键标签栏
+    v.row("kbd-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        ui.kit.kbd(mut v, "k-tab", "Tab", theme)
+        ui.kit.kbd(mut v, "k-spc", "Space", theme)
+        ui.kit.kbd(mut v, "k-arr", "← / →", theme)
+        ui.kit.kbd(mut v, "k-undo", "⌘Z", theme)
+    }
+}
+
+// 在 canvas 上绘制随滑块值变化的矢量曲线与状态圆弧
+fn paint_wave(level: f32, mut c: ui.canvas.Ctx) {
+    let w = c.bounds.w
+    let h = c.bounds.h
+    let t = ui.clamp01(level / 100.0)
+    // 绘制参考底线
+    let grid_st = ui.canvas.StrokeStyle {
+        width: 1.0
+        ink: ui.Color.from_rgb(0xffffffu32, 0.14)
+        caps: ui.CAP_ROUND
+    }
+    c.line(ui.canvas.Pt.new(0.0, h * 0.5), ui.canvas.Pt.new(w, h * 0.5), grid_st)
+    // 绘制金色二次贝塞尔动态曲线
+    let curve_st = ui.canvas.StrokeStyle {
+        width: 2.5
+        ink: ui.Color.from_rgb(0xf5c451u32, 0.95)
+        caps: ui.CAP_ROUND
+    }
+    let ctrl_y = h * (0.9 - 0.8 * t)
+    c.quad_bezier(
+        ui.canvas.Pt.new(8.0, h * 0.65),
+        ui.canvas.Pt.new(w * 0.5, ctrl_y),
+        ui.canvas.Pt.new(w - 8.0, h * 0.35),
+        curve_st,
+    )
+    // 绘制右侧环形进度弧
+    let arc_st = ui.canvas.StrokeStyle {
+        width: 3.0
+        ink: ui.Color.from_rgb(0x6da8ffu32, 0.95)
+        caps: ui.CAP_ROUND
+    }
+    let span = motion.TAU * std.num.max<f32>(0.05, t)
+    c.arc(ui.canvas.Pt.new(w - 28.0, h * 0.5), 18.0, -motion.TAU * 0.25, -motion.TAU * 0.25 + span, arc_st)
+}
+
+// 绘制 Tab 2：卡片变体、滚动数字、GPU 旋转器与矢量画布
+fn draw_visual_tab(s: Model, mut v: ui.View<Msg>) {
+    // 深色主题令牌
+    let theme = ui.tokens.Theme.Dark
+    // 滚动数字与控制按钮卡片
+    ui.kit.card_titled(mut v, "odo-card", "Rolling Number", "motion.Odometer", .Elevated, theme) { mut v =>
+        v.row("odo-row", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            let nt = ui.kit.NumberType.from_theme(theme, 28.0)
+            if s.odometer is .Some(odo) {
+                ui.kit.rolling_number(mut v, "odo", odo, nt)
+            }
+            v.spacer("odo-sp", .Fill, .Fixed { pt: 1.0 })
+            ui.kit.button(mut v, "cnt-m", "-1", ui.kit.ButtonStyle { size: .Sm }, theme, Msg.AddCount(-1))
+            ui.kit.button(mut v, "cnt-p", "+1", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, theme, Msg.AddCount(1))
+            ui.kit.button(mut v, "cnt-10", "+10", ui.kit.ButtonStyle { size: .Sm }, theme, Msg.AddCount(10))
+        }
+    }
+    // 矢量画布与 GPU 旋转器卡片
+    ui.kit.card_titled(mut v, "gfx-card", "Canvas & Spinner", "Vector strokes + GPU drift", .Outlined, theme) { mut v =>
+        v.row("gfx-row", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+            let lvl = s.slider_val
+            v.canvas("wave", ui.Size { w: 340.0, h: 56.0 }) { mut c, _ => paint_wave(lvl, mut c) }
+            ui.kit.spinner(mut v, "spin", 28.0, ui.Color.from_rgb(0x6da8ffu32, 1.0))
+        }
+    }
+    // 多种语义徽章展示
+    ui.kit.card_toned(mut v, "bdg-card", .Subtle, theme) { mut v =>
+        v.row("bdg-row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            demo_badge(mut v, "t-neu", "Neutral", .Neutral, theme)
+            demo_badge(mut v, "t-acc", "Accent", .Accent, theme)
+            demo_badge(mut v, "t-ok", "Ok", .Ok, theme)
+            demo_badge(mut v, "t-wrn", "Warn", .Warn, theme)
+            demo_badge(mut v, "t-dng", "Danger", .Danger, theme)
+            demo_badge(mut v, "t-lnk", "Link", .Link, theme)
+        }
+    }
+}
+
+// 顶层视图声明函数：固定顶栏 + 选项卡导航 + 对应内容区
+pub fn draw(s: Model, mut v: ui.View<Msg>) {
+    // 深色主题令牌
+    let theme = ui.tokens.Theme.Dark
+    // 注册左右方向键快捷切换 Tab
+    v.key(.Left, ui.Mods {}, Msg.SetTab(if s.tab == 0 { 2u64 } else { s.tab - 1u64 }))
+    v.key(.Right, ui.Mods {}, Msg.SetTab((s.tab + 1u64) % 3u64))
+    // 根容器：统一内边距与纵向间距
+    let root_st = v.style(ui.Style {
+        pad: ui.Insets.xy(20.0, 16.0)
+        bg: .Some(ui.Theme.dark().bg)
+    })
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: root_st }) { mut v =>
+        // 顶部标题与点击计数徽章
+        v.row("header", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            let title_st = v.style(ui.Style {
+                font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD)
+                color: .Some(ui.Theme.dark().text)
+            })
+            v.text("title", "Blood UI Web", title_st)
+            demo_badge(mut v, "wasm", "WASM", .Accent, theme)
+            v.spacer("hdr-sp", .Fill, .Fixed { pt: 1.0 })
+            demo_badge(mut v, "clicks", "clicks ${fmt_u64(s.clicks)}", .Neutral, theme)
+        }
+        // 下划线风格 Tab 导航栏
+        ui.kit.tabs(mut v, "tabs", TAB_LABELS[0..3], s.tab, .Underline, theme) { i => Msg.SetTab(i) }
+        // 按当前激活页渲染对应组件集合
+        match s.tab {
+            0 => draw_controls_tab(s, mut v)
+            1 => draw_inputs_tab(s, mut v)
+            _ => draw_visual_tab(s, mut v)
+        }
+    }
+}
+
+// 状态更新函数：处理所有 UI 消息并按需调度下一帧滚动动画
+pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        Msg.SetTab(i) => { s.tab = i % 3u64 }
+        Msg.BumpClicks => { s.clicks += 1u64 }
+        Msg.ResetAll => {
+            s.clicks = 0u64
+            s.alerts = true
+            s.auto_save = false
+            s.check = .Unchecked
+            s.range_idx = 0u64
+            s.slider_val = 50.0
+            s.count = 0u64
+            odo_set(mut s.odometer, 0u64)
+            cmds.after(std.time.millis(ODO_TICK_MS), Msg.TickOdo)
+        }
+        Msg.ToggleAlerts => { s.alerts = !s.alerts }
+        Msg.ToggleCompact => { s.auto_save = !s.auto_save }
+        Msg.CycleCheck => {
+            s.check = match s.check {
+                .Unchecked => .Checked
+                .Checked => .Indeterminate
+                .Indeterminate => .Unchecked
+            }
+        }
+        Msg.SetRange(i) => { s.range_idx = i % 3u64 }
+        Msg.EditText(change) => { let _ = s.text.apply_change(change) }
+        Msg.SetSlider(val) => { s.slider_val = val }
+        Msg.AddCount(delta) => {
+            // 将计数钳制在 0..=9999 范围内
+            let next_i = s.count.to_i64() + delta
+            let clamped = if next_i < 0 { 0i64 } else if next_i > 9999 { 9999i64 } else { next_i }
+            s.count = clamped.to_u64()
+            odo_set(mut s.odometer, s.count)
+            cmds.after(std.time.millis(ODO_TICK_MS), Msg.TickOdo)
+        }
+        Msg.TickOdo => {
+            // 推进滚动数字器一步，若仍在运动则继续请求下一帧
+            if odo_advance(mut s.odometer, 0.016) {
+                cmds.after(std.time.millis(ODO_TICK_MS), Msg.TickOdo)
+            }
+        }
+    }
+    cmds
+}

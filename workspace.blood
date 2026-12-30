@@ -1,0 +1,5 @@
+// Blood 工作区配置：仅包含当前 Web WASM 组件演示应用
+Workspace {
+    // 声明成员包目录
+    members: ["app"]
+}
